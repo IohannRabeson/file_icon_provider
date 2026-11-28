@@ -1,9 +1,38 @@
 use std::{
-    cell::RefCell, collections::BTreeMap, ffi::OsStr, os::unix::fs::PermissionsExt, path::Path,
+    cell::RefCell,
+    collections::BTreeMap,
+    ffi::OsStr,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    sync::{Mutex, PoisonError},
 };
 
 use crate::Icon;
 use log::error;
+
+fn ensure_gtk_initialized() -> bool {
+    static INIT_LOCK: Mutex<()> = Mutex::new(());
+
+    if gtk::is_initialized_main_thread() {
+        return true;
+    }
+
+    let _guard = INIT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+
+    if gtk::is_initialized() {
+        error!(
+            "GTK was initialized on another thread: icons must be requested from the thread that initialized GTK"
+        );
+        return false;
+    }
+
+    if let Err(error) = gtk::init() {
+        error!("Failed to initialize GTK: {error}");
+        return false;
+    }
+
+    true
+}
 
 pub(crate) fn get_file_icon(path: impl AsRef<Path>, size: u16) -> Option<Icon> {
     use gio::{
@@ -12,11 +41,8 @@ pub(crate) fn get_file_icon(path: impl AsRef<Path>, size: u16) -> Option<Icon> {
     };
     use gtk::{IconLookupFlags, IconTheme, prelude::IconThemeExt};
 
-    if !gtk::is_initialized() {
-        if let Err(error) = gtk::init() {
-            error!("Failed to initialize GTK: {error}");
-            return None;
-        }
+    if !ensure_gtk_initialized() {
+        return None;
     }
 
     let file = File::for_path(path);

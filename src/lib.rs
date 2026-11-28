@@ -189,11 +189,58 @@ mod tests {
     use std::assert_matches;
     use std::rc::Rc;
 
+    cfg_select! {
+        target_os = "linux" => {
+            fn on_gtk_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+                use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+                use std::sync::{OnceLock, mpsc};
+
+                type Job = Box<dyn FnOnce() + Send>;
+
+                static SENDER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+
+                let sender = SENDER.get_or_init(|| {
+                    let (sender, receiver) = mpsc::channel::<Job>();
+
+                    std::thread::Builder::new()
+                        .name("gtk".into())
+                        .spawn(move || {
+                            for job in receiver {
+                                job();
+                            }
+                        })
+                        .expect("spawn GTK thread");
+
+                    sender
+                });
+                let (result_sender, result_receiver) = mpsc::channel();
+
+                sender
+                    .send(Box::new(move || {
+                        let _ = result_sender.send(catch_unwind(AssertUnwindSafe(f)));
+                    }))
+                    .expect("send job to GTK thread");
+
+                match result_receiver.recv().expect("receive result from GTK thread") {
+                    Ok(result) => result,
+                    Err(panic) => resume_unwind(panic),
+                }
+            }
+        }
+        _ => {
+            fn on_gtk_thread<R>(f: impl FnOnce() -> R) -> R {
+                f()
+            }
+        }
+    }
+
     #[test]
     fn test_get_file_icon() {
-        let file_path = locate_cargo_manifest::locate_manifest().expect("locate Cargo.toml");
+        on_gtk_thread(|| {
+            let file_path = locate_cargo_manifest::locate_manifest().expect("locate Cargo.toml");
 
-        assert!(get_file_icon(file_path, 32).is_ok());
+            assert!(get_file_icon(file_path, 32).is_ok());
+        });
     }
 
     #[test]
@@ -210,27 +257,45 @@ mod tests {
 
     #[test]
     fn test_get_file_icon_provider() {
-        let file_path = locate_cargo_manifest::locate_manifest().expect("locate Cargo.toml");
-        let provider =
-            Provider::<Rc<Icon>>::new(32, |icon| Rc::new(icon)).expect("create provider");
+        on_gtk_thread(|| {
+            let file_path = locate_cargo_manifest::locate_manifest().expect("locate Cargo.toml");
+            let provider =
+                Provider::<Rc<Icon>>::new(32, |icon| Rc::new(icon)).expect("create provider");
 
-        assert!(provider.get_file_icon(file_path).is_ok());
+            assert!(provider.get_file_icon(file_path).is_ok());
+        });
     }
 
     #[test]
     fn test_mixed_usages() {
+        on_gtk_thread(|| {
+            let file_path = locate_cargo_manifest::locate_manifest().expect("locate Cargo.toml");
+            let provider =
+                Provider::<Rc<Icon>>::new(32, |icon| Rc::new(icon)).expect("create provider");
+
+            let result = provider.get_file_icon(&file_path);
+
+            if let Err(error) = &result {
+                println!("error: {}", error);
+            }
+
+            assert!(result.is_ok());
+            assert!(get_file_icon(&file_path, 32).is_ok());
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_wrong_thread_returns_error() {
+        on_gtk_thread(|| {
+            let file_path = locate_cargo_manifest::locate_manifest().expect("locate Cargo.toml");
+
+            assert!(get_file_icon(file_path, 32).is_ok());
+        });
+
         let file_path = locate_cargo_manifest::locate_manifest().expect("locate Cargo.toml");
-        let provider =
-            Provider::<Rc<Icon>>::new(32, |icon| Rc::new(icon)).expect("create provider");
 
-        let result = provider.get_file_icon(&file_path);
-
-        if let Err(error) = &result {
-            println!("error: {}", error);
-        }
-
-        assert!(result.is_ok());
-        assert!(get_file_icon(&file_path, 32).is_ok());
+        assert_matches!(get_file_icon(file_path, 32), Err(Error::Failed));
     }
 
     #[cfg(target_os = "windows")]
