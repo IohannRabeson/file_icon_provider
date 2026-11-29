@@ -241,10 +241,13 @@ impl Theme {
     }
 }
 
-fn find_themed_icon(names: &[impl AsRef<str>], size: u16) -> Option<Icon> {
-    let base_directories = icon_base_directories();
-    let theme_name = icon_theme_name().unwrap_or_else(|| String::from("Adwaita"));
-    let themes = Theme::load_with_parents(&theme_name, &base_directories);
+fn find_themed_icon_path(
+    names: &[impl AsRef<str>],
+    size: u16,
+    theme_name: &str,
+    base_directories: &[PathBuf],
+) -> Option<PathBuf> {
+    let themes = Theme::load_with_parents(theme_name, base_directories);
 
     themes
         .iter()
@@ -257,6 +260,12 @@ fn find_themed_icon(names: &[impl AsRef<str>], size: u16) -> Option<Icon> {
                     .find_map(|directory| find_image(directory, name.as_ref()))
             })
         })
+}
+
+fn find_themed_icon(names: &[impl AsRef<str>], size: u16) -> Option<Icon> {
+    let theme_name = icon_theme_name().unwrap_or_else(|| String::from("Adwaita"));
+
+    find_themed_icon_path(names, size, &theme_name, &icon_base_directories())
         .and_then(|path| load_icon(&path, size))
 }
 
@@ -397,9 +406,12 @@ impl<T: Clone> Provider<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Provider, get_file_icon, read_kde_icon_theme, read_key_file_string};
+    use super::{
+        Provider, find_themed_icon_path, get_file_icon, read_kde_icon_theme, read_key_file_string,
+    };
     use rstest::rstest;
     use std::{fs, os::unix::fs::PermissionsExt, path::Path, path::PathBuf, rc::Rc};
+    use temp_dir_builder::{TempDirectory, TempDirectoryBuilder};
 
     #[rstest]
     fn test_icon_size_and_buffer(
@@ -481,5 +493,89 @@ mod tests {
             read_key_file_string(&path, "Desktop Entry", "Icon").as_deref(),
             Some("/opt/my app/icon.png")
         );
+    }
+
+    #[rstest::fixture]
+    fn icon_themes() -> TempDirectory {
+        let mut builder = TempDirectoryBuilder::default();
+
+        builder.add_text_file(
+            "icons/hicolor/index.theme",
+            "[Icon Theme]\nName=Hicolor\nDirectories=48x48/apps\n\n[48x48/apps]\nSize=48\n",
+        );
+        builder.add_empty_file("icons/hicolor/48x48/apps/only-hicolor.png");
+        builder.add_empty_file("icons/hicolor/48x48/apps/shared.png");
+        builder.add_text_file(
+            "icons/grandparent/index.theme",
+            "[Icon Theme]\nName=Grandparent\nDirectories=scalable/apps\n\n\
+             [scalable/apps]\nSize=48\nType=Scalable\nMinSize=8\nMaxSize=512\n",
+        );
+        builder.add_empty_file("icons/grandparent/scalable/apps/deep.svg");
+        builder.add_empty_file("icons/grandparent/scalable/apps/shared.svg");
+        builder.add_text_file(
+            "icons/parent/index.theme",
+            "[Icon Theme]\nName=Parent\nInherits=hicolor,grandparent\nDirectories=\n",
+        );
+        builder.add_text_file(
+            "icons/child/index.theme",
+            "[Icon Theme]\nName=Child\nInherits=parent\nDirectories=16x16/apps,32x32/apps\n\n\
+             [16x16/apps]\nSize=16\nType=Fixed\n\n[32x32/apps]\nSize=32\nType=Fixed\n",
+        );
+        builder.add_empty_file("icons/child/16x16/apps/sized.png");
+        builder.add_empty_file("icons/child/32x32/apps/sized.png");
+        builder.add_empty_file("icons/plain.png");
+        builder.build().expect("create icon themes")
+    }
+
+    #[rstest]
+    #[case::exact_size(&["sized"], 32, Some("child/32x32/apps/sized.png"))]
+    #[case::closest_size_below(&["sized"], 20, Some("child/16x16/apps/sized.png"))]
+    #[case::closest_size_above(&["sized"], 64, Some("child/32x32/apps/sized.png"))]
+    #[case::grandparent_theme(&["deep"], 32, Some("grandparent/scalable/apps/deep.svg"))]
+    #[case::hicolor_is_searched_last(&["shared"], 48, Some("grandparent/scalable/apps/shared.svg"))]
+    #[case::hicolor_fallback(&["only-hicolor"], 48, Some("hicolor/48x48/apps/only-hicolor.png"))]
+    #[case::themes_before_names(&["deep", "sized"], 32, Some("child/32x32/apps/sized.png"))]
+    #[case::next_name(&["missing", "deep"], 32, Some("grandparent/scalable/apps/deep.svg"))]
+    #[case::plain_image_fallback(&["plain"], 32, Some("plain.png"))]
+    #[case::not_found(&["missing"], 32, None)]
+    fn test_find_themed_icon_path(
+        icon_themes: TempDirectory,
+        #[case] names: &[&str],
+        #[case] size: u16,
+        #[case] expected: Option<&str>,
+    ) {
+        let icons = icon_themes.join("icons");
+
+        assert_eq!(
+            find_themed_icon_path(names, size, "child", std::slice::from_ref(&icons)),
+            expected.map(|path| icons.join(path))
+        );
+    }
+
+    #[test]
+    fn test_desktop_file_with_absolute_icon_path() {
+        let mut image = Vec::new();
+
+        image::RgbaImage::new(8, 8)
+            .write_to(
+                &mut std::io::Cursor::new(&mut image),
+                image::ImageFormat::Png,
+            )
+            .expect("encode image");
+
+        let mut builder = TempDirectoryBuilder::default();
+
+        builder.add_binary_file("icon.png", &image);
+        builder.add_text_file_with("app.desktop", |root| {
+            format!(
+                "[Desktop Entry]\nName=App\nIcon={}\n",
+                root.join("icon.png").display()
+            )
+        });
+
+        let directory = builder.build().expect("create directory");
+        let icon = get_file_icon(directory.join("app.desktop"), 16).expect("icon");
+
+        assert_eq!((icon.width, icon.height), (16, 16));
     }
 }
