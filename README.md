@@ -48,7 +48,7 @@ Examples are available in the `examples` directory.
 
 ## Linux Support
 
-Icons are looked up in the icon theme set in `org.gnome.desktop.interface`, with `hicolor` as fallback.  
+The icon theme is read from `org.gnome.desktop.interface`, `gtk-3.0/settings.ini`, `gtk-4.0/settings.ini` or `kdeglobals`, with `hicolor` as fallback.  
 SVG icons require the librsvg GdkPixbuf loader (`librsvg2-common` on Debian and Ubuntu).
 
 ## Installation

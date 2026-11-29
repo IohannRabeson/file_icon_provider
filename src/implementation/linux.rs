@@ -1,20 +1,273 @@
 use std::{
-    cell::RefCell, collections::BTreeMap, ffi::OsStr, os::unix::fs::PermissionsExt, path::Path,
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
 };
 
 use crate::Icon;
+use gio::glib::{KeyFile, KeyFileFlags};
 use log::error;
+
+fn read_key_file(path: &Path) -> Option<KeyFile> {
+    let key_file = KeyFile::new();
+
+    key_file.load_from_file(path, KeyFileFlags::NONE).ok()?;
+
+    Some(key_file)
+}
+
+fn read_key_file_string(path: &Path, group: &str, key: &str) -> Option<String> {
+    read_key_file(path)?
+        .string(group, key)
+        .ok()
+        .map(String::from)
+}
+
+fn read_kde_icon_theme(path: &Path) -> Option<String> {
+    use ini_core::{Item, Parser};
+
+    let content = fs::read_to_string(path).ok()?;
+    let mut in_icons_section = false;
+
+    Parser::new(&content).find_map(|item| match item {
+        Item::Section(name) => {
+            in_icons_section = name == "Icons";
+            None
+        }
+        Item::Property(key, Some(value))
+            if in_icons_section
+                && key
+                    .strip_prefix("Theme")
+                    .is_some_and(|flags| flags.is_empty() || flags.starts_with("[$")) =>
+        {
+            Some(value.trim().to_owned())
+        }
+        _ => None,
+    })
+}
 
 fn icon_theme_name() -> Option<String> {
     use gio::{Settings, SettingsBackend, SettingsSchemaSource, prelude::SettingsExt};
 
-    let schema = SettingsSchemaSource::default()?.lookup("org.gnome.desktop.interface", true)?;
+    let settings = SettingsSchemaSource::default()
+        .and_then(|source| source.lookup("org.gnome.desktop.interface", true))
+        .map(|schema| Settings::new_full(&schema, None::<&SettingsBackend>, None));
+    let config_directory = gio::glib::user_config_dir();
 
-    Some(
-        Settings::new_full(&schema, None::<&SettingsBackend>, None)
-            .string("icon-theme")
-            .into(),
-    )
+    settings
+        .as_ref()
+        .and_then(|settings| settings.user_value("icon-theme"))
+        .and_then(|value| value.get::<String>())
+        .or_else(|| {
+            ["gtk-3.0/settings.ini", "gtk-4.0/settings.ini"]
+                .into_iter()
+                .find_map(|file| {
+                    read_key_file_string(
+                        &config_directory.join(file),
+                        "Settings",
+                        "gtk-icon-theme-name",
+                    )
+                })
+        })
+        .or_else(|| read_kde_icon_theme(&config_directory.join("kdeglobals")))
+        .or_else(|| settings.map(|settings| settings.string("icon-theme").into()))
+}
+
+fn icon_base_directories() -> Vec<PathBuf> {
+    let mut directories = vec![
+        gio::glib::home_dir().join(".icons"),
+        gio::glib::user_data_dir().join("icons"),
+    ];
+
+    directories.extend(
+        gio::glib::system_data_dirs()
+            .into_iter()
+            .map(|directory| directory.join("icons")),
+    );
+    directories.push(PathBuf::from("/usr/share/pixmaps"));
+    directories
+}
+
+fn find_image(directory: &Path, name: &str) -> Option<PathBuf> {
+    ["png", "svg", "xpm"]
+        .into_iter()
+        .map(|extension| directory.join(format!("{name}.{extension}")))
+        .find(|path| path.is_file())
+}
+
+struct ThemeDirectory {
+    name: String,
+    min_size: u32,
+    max_size: u32,
+}
+
+impl ThemeDirectory {
+    fn parse(index: &KeyFile, name: &str) -> Option<Self> {
+        let number = |key: &str| {
+            index
+                .integer(name, key)
+                .ok()
+                .and_then(|value| u32::try_from(value).ok())
+        };
+        let size = number("Size")?;
+
+        if number("Scale").unwrap_or(1) != 1 {
+            return None;
+        }
+
+        let (min_size, max_size) = match index.string(name, "Type").ok().as_deref() {
+            Some("Fixed") => (size, size),
+            Some("Scalable") => (
+                number("MinSize").unwrap_or(size),
+                number("MaxSize").unwrap_or(size),
+            ),
+            _ => {
+                let threshold = number("Threshold").unwrap_or(2);
+
+                (size.saturating_sub(threshold), size + threshold)
+            }
+        };
+
+        Some(Self {
+            name: name.to_owned(),
+            min_size,
+            max_size,
+        })
+    }
+
+    fn distance(&self, size: u32) -> u32 {
+        if size < self.min_size {
+            self.min_size - size
+        } else {
+            size.saturating_sub(self.max_size)
+        }
+    }
+}
+
+struct Theme {
+    paths: Vec<PathBuf>,
+    directories: Vec<ThemeDirectory>,
+    parents: Vec<String>,
+}
+
+impl Theme {
+    fn load(name: &str, base_directories: &[PathBuf]) -> Option<Self> {
+        let paths: Vec<PathBuf> = base_directories
+            .iter()
+            .map(|directory| directory.join(name))
+            .filter(|path| path.is_dir())
+            .collect();
+        let index = paths
+            .iter()
+            .find_map(|path| read_key_file(&path.join("index.theme")))?;
+
+        index.set_list_separator(b','.into());
+
+        let list = |key: &str| -> Vec<String> {
+            index
+                .string_list("Icon Theme", key)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| item.as_str().trim())
+                        .filter(|item| !item.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let directories = list("Directories")
+            .iter()
+            .filter_map(|directory| ThemeDirectory::parse(&index, directory))
+            .collect();
+
+        Some(Self {
+            paths,
+            directories,
+            parents: list("Inherits"),
+        })
+    }
+
+    fn load_with_parents(name: &str, base_directories: &[PathBuf]) -> Vec<Self> {
+        const FALLBACK_THEME: &str = "hicolor";
+
+        let mut themes = Vec::new();
+        let mut visited = BTreeSet::from([FALLBACK_THEME.to_owned()]);
+        let mut pending = vec![name.to_owned()];
+
+        while let Some(name) = pending.pop() {
+            if visited.insert(name.clone())
+                && let Some(theme) = Self::load(&name, base_directories)
+            {
+                pending.extend(theme.parents.iter().rev().cloned());
+                themes.push(theme);
+            }
+        }
+
+        themes.extend(Self::load(FALLBACK_THEME, base_directories));
+        themes
+    }
+
+    fn find_image(&self, name: &str, size: u32) -> Option<PathBuf> {
+        let mut best: Option<(u32, PathBuf)> = None;
+
+        for directory in &self.directories {
+            let distance = directory.distance(size);
+
+            if best
+                .as_ref()
+                .is_some_and(|(best_distance, _)| *best_distance <= distance)
+            {
+                continue;
+            }
+
+            if let Some(path) = self
+                .paths
+                .iter()
+                .find_map(|path| find_image(&path.join(&directory.name), name))
+            {
+                if distance == 0 {
+                    return Some(path);
+                }
+
+                best = Some((distance, path));
+            }
+        }
+
+        best.map(|(_, path)| path)
+    }
+}
+
+fn find_themed_icon(names: &[impl AsRef<str>], size: u16) -> Option<Icon> {
+    let base_directories = icon_base_directories();
+    let theme_name = icon_theme_name().unwrap_or_default();
+    let themes = Theme::load_with_parents(&theme_name, &base_directories);
+
+    themes
+        .iter()
+        .flat_map(|theme| names.iter().map(move |name| (theme, name.as_ref())))
+        .find_map(|(theme, name)| theme.find_image(name, u32::from(size)))
+        .or_else(|| {
+            names.iter().find_map(|name| {
+                base_directories
+                    .iter()
+                    .find_map(|directory| find_image(directory, name.as_ref()))
+            })
+        })
+        .and_then(|path| load_icon(&path, size))
+}
+
+fn find_desktop_file_icon(path: &Path, size: u16) -> Option<Icon> {
+    let icon = read_key_file_string(path, "Desktop Entry", "Icon")?;
+
+    if Path::new(&icon).is_absolute() {
+        load_icon(Path::new(&icon), size)
+    } else {
+        find_themed_icon(&[icon], size)
+    }
 }
 
 fn load_icon(icon_path: &Path, size: u16) -> Option<Icon> {
@@ -56,6 +309,14 @@ pub(crate) fn get_file_icon(path: impl AsRef<Path>, size: u16) -> Option<Icon> {
         prelude::{Cast, FileExt},
     };
 
+    let path = path.as_ref();
+
+    if path.extension() == Some(OsStr::new("desktop"))
+        && let Some(icon) = find_desktop_file_icon(path, size)
+    {
+        return Some(icon);
+    }
+
     let file = File::for_path(path);
     let file_info = match file.query_info(
         "standard::icon",
@@ -86,16 +347,8 @@ pub(crate) fn get_file_icon(path: impl AsRef<Path>, size: u16) -> Option<Icon> {
         error!("Unsupported icon type");
         return None;
     };
-    let theme = icon_theme_name().unwrap_or_else(|| String::from("hicolor"));
 
-    icon.names().iter().find_map(|name| {
-        freedesktop_icons::lookup(name)
-            .with_size(size)
-            .with_theme(&theme)
-            .with_cache()
-            .find()
-            .and_then(|icon_path| load_icon(&icon_path, size))
-    })
+    find_themed_icon(&icon.names(), size)
 }
 
 pub(crate) struct Provider<T: Clone> {
@@ -144,7 +397,7 @@ impl<T: Clone> Provider<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Provider, get_file_icon};
+    use super::{Provider, get_file_icon, read_kde_icon_theme, read_key_file_string};
     use rstest::rstest;
     use std::{fs, os::unix::fs::PermissionsExt, path::Path, path::PathBuf, rc::Rc};
 
@@ -190,5 +443,43 @@ mod tests {
         let _ = fs::remove_dir_all(&directory);
 
         assert_eq!(Rc::ptr_eq(&first, &second), shared);
+    }
+
+    fn write_temporary_file(name: &str, content: &str) -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("file_icon_provider_{}", std::process::id()));
+        let path = directory.join(name);
+
+        fs::create_dir_all(&directory).expect("create directory");
+        fs::write(&path, content).expect("write file");
+        path
+    }
+
+    #[rstest]
+    #[case::plain_key("[Icons]\nTheme=breeze\n", Some("breeze"))]
+    #[case::expand_flag("[Icons]\nTheme[$e]=breeze-dark\n", Some("breeze-dark"))]
+    #[case::nested_groups(
+        "[Colors:View][Inactive]\nBackgroundNormal=239,240,241\n\n[Icons]\nTheme=breeze\n",
+        Some("breeze")
+    )]
+    #[case::other_section("[General]\nTheme=breeze\n", None)]
+    #[case::similar_key("[Icons]\nThemeName=breeze\n", None)]
+    fn test_read_kde_icon_theme(#[case] content: &str, #[case] expected: Option<&str>) {
+        let path = write_temporary_file(&format!("kdeglobals_{}", content.len()), content);
+
+        assert_eq!(read_kde_icon_theme(&path).as_deref(), expected);
+    }
+
+    #[test]
+    fn test_read_desktop_file_icon_with_escapes() {
+        let path = write_temporary_file(
+            "escapes.desktop",
+            "[Desktop Entry]\nName=Test\nIcon=/opt/my\\sapp/icon.png\n",
+        );
+
+        assert_eq!(
+            read_key_file_string(&path, "Desktop Entry", "Icon").as_deref(),
+            Some("/opt/my app/icon.png")
+        );
     }
 }
