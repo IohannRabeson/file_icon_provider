@@ -48,13 +48,12 @@ Examples are available in the `examples` directory.
 
 ## Linux Support
 
-Linux support is limited, and the library must be called from the main thread.  
-On Linux the tests will fail miserably when running `cargo test` because each test runs in a different thread and GTK API does not like that. The tests pass if you run them one by one.
-It works on Github Action because I think their VMs are limited to one thread. 
+Linux support is limited, and the library must be called from the thread that initialized GTK.  
+The tests run every GTK call on one dedicated thread, so `cargo test` works. GTK needs a display: on a headless machine run `xvfb-run cargo test`.
 
 ## Installation
 
 On Linux you need to install theses packages:
 ```
-sudo apt install libegl-mesa0 libgtk-4-dev libgtk-3-dev libatk1.0-dev
+sudo apt install libegl-mesa0 libgtk-3-dev libatk1.0-dev
 ```
