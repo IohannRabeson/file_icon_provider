@@ -5,6 +5,8 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::SystemTime,
 };
 
 use crate::Icon;
@@ -148,6 +150,7 @@ impl ThemeDirectory {
 }
 
 struct Theme {
+    index_path: PathBuf,
     paths: Vec<PathBuf>,
     directories: Vec<ThemeDirectory>,
     parents: Vec<String>,
@@ -160,9 +163,11 @@ impl Theme {
             .map(|directory| directory.join(name))
             .filter(|path| path.is_dir())
             .collect();
-        let index = paths
-            .iter()
-            .find_map(|path| read_key_file(&path.join("index.theme")))?;
+        let (index_path, index) = paths.iter().find_map(|path| {
+            let index_path = path.join("index.theme");
+
+            read_key_file(&index_path).map(|index| (index_path, index))
+        })?;
 
         index.set_list_separator(b','.into());
 
@@ -185,6 +190,7 @@ impl Theme {
             .collect();
 
         Some(Self {
+            index_path,
             paths,
             directories,
             parents: list("Inherits"),
@@ -244,11 +250,9 @@ impl Theme {
 fn find_themed_icon_path(
     names: &[impl AsRef<str>],
     size: u16,
-    theme_name: &str,
+    themes: &[Theme],
     base_directories: &[PathBuf],
 ) -> Option<PathBuf> {
-    let themes = Theme::load_with_parents(theme_name, base_directories);
-
     themes
         .iter()
         .flat_map(|theme| names.iter().map(move |name| (theme, name.as_ref())))
@@ -262,10 +266,74 @@ fn find_themed_icon_path(
         })
 }
 
-fn find_themed_icon(names: &[impl AsRef<str>], size: u16) -> Option<Icon> {
-    let theme_name = icon_theme_name().unwrap_or_else(|| String::from("Adwaita"));
+struct CachedThemes {
+    theme_name: String,
+    base_directories: Vec<PathBuf>,
+    modification_times: Vec<Option<SystemTime>>,
+    themes: Arc<[Theme]>,
+}
 
-    find_themed_icon_path(names, size, &theme_name, &icon_base_directories())
+impl CachedThemes {
+    fn modification_times(
+        base_directories: &[PathBuf],
+        themes: &[Theme],
+    ) -> Vec<Option<SystemTime>> {
+        base_directories
+            .iter()
+            .chain(themes.iter().map(|theme| &theme.index_path))
+            .map(|path| {
+                fs::metadata(path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+            })
+            .collect()
+    }
+
+    fn is_valid_for(&self, theme_name: &str, base_directories: &[PathBuf]) -> bool {
+        self.theme_name == theme_name
+            && self.base_directories == base_directories
+            && self.modification_times == Self::modification_times(base_directories, &self.themes)
+    }
+}
+
+struct ThemeCache(Mutex<Option<CachedThemes>>);
+
+impl ThemeCache {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    fn load(&self, theme_name: &str, base_directories: &[PathBuf]) -> Arc<[Theme]> {
+        if let Some(cached) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|cached| cached.is_valid_for(theme_name, base_directories))
+        {
+            return Arc::clone(&cached.themes);
+        }
+
+        let themes: Arc<[Theme]> = Theme::load_with_parents(theme_name, base_directories).into();
+
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(CachedThemes {
+            theme_name: theme_name.to_owned(),
+            base_directories: base_directories.to_vec(),
+            modification_times: CachedThemes::modification_times(base_directories, &themes),
+            themes: Arc::clone(&themes),
+        });
+        themes
+    }
+}
+
+fn find_themed_icon(names: &[impl AsRef<str>], size: u16) -> Option<Icon> {
+    static THEME_CACHE: ThemeCache = ThemeCache::new();
+
+    let theme_name = icon_theme_name().unwrap_or_else(|| String::from("Adwaita"));
+    let base_directories = icon_base_directories();
+    let themes = THEME_CACHE.load(&theme_name, &base_directories);
+
+    find_themed_icon_path(names, size, &themes, &base_directories)
         .and_then(|path| load_icon(&path, size))
 }
 
@@ -407,7 +475,8 @@ impl<T: Clone> Provider<T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Provider, find_themed_icon_path, get_file_icon, read_kde_icon_theme, read_key_file_string,
+        Provider, Theme, ThemeCache, find_themed_icon_path, get_file_icon, read_kde_icon_theme,
+        read_key_file_string,
     };
     use rstest::rstest;
     use std::{fs, os::unix::fs::PermissionsExt, path::Path, path::PathBuf, rc::Rc};
@@ -545,9 +614,11 @@ mod tests {
         #[case] expected: Option<&str>,
     ) {
         let icons = icon_themes.join("icons");
+        let base_directories = std::slice::from_ref(&icons);
+        let themes = Theme::load_with_parents("child", base_directories);
 
         assert_eq!(
-            find_themed_icon_path(names, size, "child", std::slice::from_ref(&icons)),
+            find_themed_icon_path(names, size, &themes, base_directories),
             expected.map(|path| icons.join(path))
         );
     }
@@ -577,5 +648,75 @@ mod tests {
         let icon = get_file_icon(directory.join("app.desktop"), 16).expect("icon");
 
         assert_eq!((icon.width, icon.height), (16, 16));
+    }
+
+    fn assert_theme_cache_reused(
+        icon_themes: &TempDirectory,
+        change: impl FnOnce(&Path) -> (&'static str, Vec<PathBuf>),
+        expected: bool,
+    ) {
+        let icons = icon_themes.join("icons");
+        let cache = ThemeCache::new();
+        let first = cache.load("child", std::slice::from_ref(&icons));
+        let (theme_name, base_directories) = change(&icons);
+        let second = cache.load(theme_name, &base_directories);
+
+        assert_eq!(std::sync::Arc::ptr_eq(&first, &second), expected);
+    }
+
+    #[rstest]
+    fn test_theme_cache_reused_when_unchanged(icon_themes: TempDirectory) {
+        assert_theme_cache_reused(
+            &icon_themes,
+            |icons| ("child", vec![icons.to_owned()]),
+            true,
+        );
+    }
+
+    #[rstest]
+    fn test_theme_cache_reloaded_for_other_theme(icon_themes: TempDirectory) {
+        assert_theme_cache_reused(
+            &icon_themes,
+            |icons| ("parent", vec![icons.to_owned()]),
+            false,
+        );
+    }
+
+    #[rstest]
+    fn test_theme_cache_reloaded_for_other_base_directories(icon_themes: TempDirectory) {
+        assert_theme_cache_reused(
+            &icon_themes,
+            |icons| ("child", vec![icons.to_owned(), icons.join("extra")]),
+            false,
+        );
+    }
+
+    #[rstest]
+    fn test_theme_cache_reloaded_when_theme_installed(icon_themes: TempDirectory) {
+        assert_theme_cache_reused(
+            &icon_themes,
+            |icons| {
+                fs::create_dir(icons.join("new-theme")).expect("create theme directory");
+                ("child", vec![icons.to_owned()])
+            },
+            false,
+        );
+    }
+
+    #[rstest]
+    fn test_theme_cache_reloaded_when_index_theme_changed(icon_themes: TempDirectory) {
+        assert_theme_cache_reused(
+            &icon_themes,
+            |icons| {
+                fs::File::options()
+                    .write(true)
+                    .open(icons.join("child/index.theme"))
+                    .expect("open index.theme")
+                    .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+                    .expect("set modification time");
+                ("child", vec![icons.to_owned()])
+            },
+            false,
+        );
     }
 }
