@@ -292,9 +292,9 @@ fn load_icon(icon_path: &Path, size: u16) -> Option<Icon> {
     let pixels = pixbuf
         .read_pixel_bytes()
         .chunks(rowstride)
-        .flat_map(|row| &row[..row_length])
-        .copied()
-        .collect();
+        .map(|row| row.get(..row_length))
+        .collect::<Option<Vec<_>>>()?
+        .concat();
 
     Some(Icon {
         width,
