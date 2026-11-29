@@ -9,7 +9,7 @@ use std::{
 
 use crate::Icon;
 use gio::glib::{KeyFile, KeyFileFlags};
-use log::error;
+use log::{error, warn};
 
 fn read_key_file(path: &Path) -> Option<KeyFile> {
     let key_file = KeyFile::new();
@@ -276,7 +276,7 @@ fn load_icon(icon_path: &Path, size: u16) -> Option<Icon> {
     let pixbuf = match Pixbuf::from_file_at_size(icon_path, i32::from(size), i32::from(size)) {
         Ok(pixbuf) => pixbuf,
         Err(error) => {
-            error!("Failed to load icon {}: {error}", icon_path.display());
+            warn!("Failed to load icon {}: {error}", icon_path.display());
             return None;
         }
     };
