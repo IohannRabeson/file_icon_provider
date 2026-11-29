@@ -301,6 +301,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn test_exe_icons_are_not_cached() {
+        use crate::Icon;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         static FETCHES: AtomicUsize = AtomicUsize::new(0);
