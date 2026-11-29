@@ -190,7 +190,10 @@ mod tests {
 
     #[test]
     fn test_not_existing_file() {
-        assert_matches!(get_file_icon("NOT EXISTING", 32), Err(Error::PathDoesNotExist));
+        assert_matches!(
+            get_file_icon("NOT EXISTING", 32),
+            Err(Error::PathDoesNotExist)
+        );
     }
 
     #[test]
@@ -203,8 +206,7 @@ mod tests {
     #[test]
     fn test_get_file_icon_provider() {
         let file_path = locate_cargo_manifest::locate_manifest().expect("locate Cargo.toml");
-        let provider =
-            Provider::new(32, Rc::new).expect("create provider");
+        let provider = Provider::new(32, Rc::new).expect("create provider");
 
         assert!(provider.get_file_icon(file_path).is_ok());
     }
@@ -212,8 +214,7 @@ mod tests {
     #[test]
     fn test_mixed_usages() {
         let file_path = locate_cargo_manifest::locate_manifest().expect("locate Cargo.toml");
-        let provider =
-            Provider::new(32, Rc::new).expect("create provider");
+        let provider = Provider::new(32, Rc::new).expect("create provider");
 
         let result = provider.get_file_icon(&file_path);
 

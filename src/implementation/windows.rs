@@ -14,7 +14,8 @@ use windows::{
     Win32::{
         Foundation::SIZE,
         Graphics::Gdi::{
-            BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC
+            BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS,
+            DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC,
         },
         System::Com::{CoInitialize, CoUninitialize},
         UI::Shell::{
@@ -76,21 +77,19 @@ fn start_image_factory_thread() -> Sender<ImageFactoryRequest> {
                             };
 
                             match hbitmap {
-                                Ok(hbitmap) => {
-                                    match get_hbitmap_pixels(hbitmap) {
-                                        Some(pixels) => {
-                                            let size = u32::from(size);
-                                            let _ = reply.send(ImageFactoryReply::Success(Icon {
-                                                width: size,
-                                                height: size,
-                                                pixels,
-                                            }));
-                                        }
-                                        None => {
-                                            let _ = reply.send(ImageFactoryReply::Failure);
-                                        }
-                                    }                                   
-                                }
+                                Ok(hbitmap) => match get_hbitmap_pixels(hbitmap) {
+                                    Some(pixels) => {
+                                        let size = u32::from(size);
+                                        let _ = reply.send(ImageFactoryReply::Success(Icon {
+                                            width: size,
+                                            height: size,
+                                            pixels,
+                                        }));
+                                    }
+                                    None => {
+                                        let _ = reply.send(ImageFactoryReply::Failure);
+                                    }
+                                },
                                 Err(error) => {
                                     error!("Failed to get image from factory: {error}");
                                     let _ = reply.send(ImageFactoryReply::Failure);
@@ -130,7 +129,7 @@ fn get_hbitmap_pixels(hbitmap: HBITMAP) -> Option<Vec<u8>> {
         });
 
         let mut bmp: BITMAP = std::mem::zeroed();
-        
+
         if GetObjectW(
             hbitmap.into(),
             size_of_i32::<BITMAP>(),
@@ -138,7 +137,7 @@ fn get_hbitmap_pixels(hbitmap: HBITMAP) -> Option<Vec<u8>> {
         ) == 0
         {
             error!("Failed to get HBITMAP data");
-            return None
+            return None;
         }
 
         let mut bi: BITMAPINFO = std::mem::zeroed();
@@ -151,21 +150,21 @@ fn get_hbitmap_pixels(hbitmap: HBITMAP) -> Option<Vec<u8>> {
 
         let Ok(bmp_width) = usize::try_from(bmp.bmWidth) else {
             error!("Negative bitmap width: {}", bmp.bmWidth);
-            return None
+            return None;
         };
         let Ok(bmp_height) = usize::try_from(bmp.bmHeight) else {
             error!("Negative bitmap height: {}", bmp.bmHeight);
-            return None
+            return None;
         };
         let Ok(clines) = u32::try_from(bmp_height) else {
             error!("Out of bound bitmap height: {bmp_height}");
-            return None
+            return None;
         };
         let mut pixels = vec![0u8; bmp_width * bmp_height * 4];
         let hdc: HDC = CreateCompatibleDC(None);
         if hdc.is_invalid() {
             error!("Unable to create Device Context");
-            return None
+            return None;
         }
         let res = GetDIBits(
             hdc,
@@ -180,7 +179,7 @@ fn get_hbitmap_pixels(hbitmap: HBITMAP) -> Option<Vec<u8>> {
 
         if res == 0 {
             error!("Failed to get HBITMAP bits");
-            return None
+            return None;
         }
 
         // GetDIBits() returns BGRA pixels, converting to RGBA
@@ -205,7 +204,7 @@ pub(crate) fn get_file_icon(path: impl AsRef<Path>, size: u16) -> Option<Icon> {
     }) {
         Ok(()) => {
             let Ok(ImageFactoryReply::Success(icon)) = reply_rx.recv() else {
-                return None
+                return None;
             };
 
             Some(icon)
@@ -238,7 +237,10 @@ impl<T: Clone> Provider<T> {
 
         match path.extension().and_then(OsStr::to_str) {
             // On Windows .exe and .lnk can have any icon so they are never cached.
-            Some(extension) if extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("lnk") => {
+            Some(extension)
+                if extension.eq_ignore_ascii_case("exe")
+                    || extension.eq_ignore_ascii_case("lnk") =>
+            {
                 get_file_icon(path, self.icon_size).map(self.converter)
             }
             None => get_file_icon(path, self.icon_size).map(self.converter),
