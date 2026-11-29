@@ -17,16 +17,48 @@ fn icon_theme_name() -> Option<String> {
     )
 }
 
-pub(crate) fn get_file_icon(path: impl AsRef<Path>, size: u16) -> Option<Icon> {
+fn load_icon(icon_path: &Path, size: u16) -> Option<Icon> {
     use gdk_pixbuf::Pixbuf;
+
+    let pixbuf = match Pixbuf::from_file_at_size(icon_path, i32::from(size), i32::from(size)) {
+        Ok(pixbuf) => pixbuf,
+        Err(error) => {
+            error!("Failed to load icon {}: {error}", icon_path.display());
+            return None;
+        }
+    };
+    let pixbuf = if pixbuf.has_alpha() {
+        pixbuf
+    } else {
+        pixbuf.add_alpha(false, 0, 0, 0).ok()?
+    };
+    let width = u32::try_from(pixbuf.width()).ok()?;
+    let height = u32::try_from(pixbuf.height()).ok()?;
+    let rowstride = usize::try_from(pixbuf.rowstride()).ok()?;
+    let row_length = usize::try_from(width).ok()? * 4;
+    let pixels = pixbuf
+        .read_pixel_bytes()
+        .chunks(rowstride)
+        .flat_map(|row| &row[..row_length])
+        .copied()
+        .collect();
+
+    Some(Icon {
+        width,
+        height,
+        pixels,
+    })
+}
+
+pub(crate) fn get_file_icon(path: impl AsRef<Path>, size: u16) -> Option<Icon> {
     use gio::{
-        Cancellable, File, FileQueryInfoFlags,
+        Cancellable, File, FileIcon, FileQueryInfoFlags, ThemedIcon,
         prelude::{Cast, FileExt},
     };
 
     let file = File::for_path(path);
     let file_info = match file.query_info(
-        "standard::content-type",
+        "standard::icon",
         FileQueryInfoFlags::NONE,
         None::<&Cancellable>,
     ) {
@@ -36,51 +68,34 @@ pub(crate) fn get_file_icon(path: impl AsRef<Path>, size: u16) -> Option<Icon> {
             return None;
         }
     };
-    let Some(content_type) = file_info.content_type() else {
-        error!("Unable to get file content type");
+    let Some(icon) = file_info.icon() else {
+        error!("Unable to get file icon");
         return None;
     };
-    let icon = gio::functions::content_type_get_icon(&content_type);
-    let Some(icon) = icon.dynamic_cast_ref::<gio::ThemedIcon>() else {
-        error!("Failed to cast icon into gio::ThemedIcon");
+
+    if let Some(icon) = icon.dynamic_cast_ref::<FileIcon>() {
+        let Some(icon_path) = icon.file().path() else {
+            error!("Icon file has no local path");
+            return None;
+        };
+
+        return load_icon(&icon_path, size);
+    }
+
+    let Some(icon) = icon.dynamic_cast_ref::<ThemedIcon>() else {
+        error!("Unsupported icon type");
         return None;
     };
     let theme = icon_theme_name().unwrap_or_else(|| String::from("hicolor"));
 
-    for name in icon.names() {
-        let Some(icon_path) = freedesktop_icons::lookup(&name)
+    icon.names().iter().find_map(|name| {
+        freedesktop_icons::lookup(name)
             .with_size(size)
             .with_theme(&theme)
             .with_cache()
             .find()
-        else {
-            continue;
-        };
-        let pixbuf = match Pixbuf::from_file_at_size(&icon_path, i32::from(size), i32::from(size)) {
-            Ok(pixbuf) => pixbuf,
-            Err(error) => {
-                error!("Failed to load icon {}: {error}", icon_path.display());
-                continue;
-            }
-        };
-        let pixbuf = if pixbuf.has_alpha() {
-            pixbuf
-        } else {
-            pixbuf.add_alpha(false, 0, 0, 0).ok()?
-        };
-
-        if let Ok(width) = u32::try_from(pixbuf.width())
-            && let Ok(height) = u32::try_from(pixbuf.height())
-        {
-            return Some(Icon {
-                width,
-                height,
-                pixels: pixbuf.read_pixel_bytes().to_vec(),
-            });
-        }
-    }
-
-    None
+            .and_then(|icon_path| load_icon(&icon_path, size))
+    })
 }
 
 pub(crate) struct Provider<T: Clone> {
