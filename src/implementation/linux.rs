@@ -141,3 +141,54 @@ impl<T: Clone> Provider<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Provider, get_file_icon};
+    use rstest::rstest;
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path, path::PathBuf, rc::Rc};
+
+    #[rstest]
+    fn test_icon_size_and_buffer(
+        #[values(16, 32, 48, 64)] size: u16,
+        #[values(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            std::env::current_exe().expect("current executable"),
+            std::env::home_dir().expect("home directory"),
+        )]
+        path: PathBuf,
+    ) {
+        let icon = get_file_icon(&path, size).expect("icon");
+
+        assert_eq!(icon.width.max(icon.height), u32::from(size));
+        assert_eq!(
+            icon.pixels.len(),
+            usize::try_from(icon.width * icon.height * 4).expect("buffer length")
+        );
+    }
+
+    #[rstest]
+    #[case::executables_are_not_cached(0o755, false)]
+    #[case::regular_files_are_cached(0o644, true)]
+    fn test_cache_by_extension(#[case] mode: u32, #[case] shared: bool) {
+        let directory = std::env::temp_dir().join(format!(
+            "file_icon_provider_{}_{mode:o}",
+            std::process::id()
+        ));
+        let first_path = directory.join("first.sh");
+        let second_path = directory.join("second.sh");
+        let provider = Provider::new(32, Rc::new).expect("create provider");
+
+        fs::create_dir_all(&directory).expect("create directory");
+        for path in [&first_path, &second_path] {
+            fs::write(path, "#!/bin/sh\n").expect("write file");
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("set permissions");
+        }
+        let first = provider.get_file_icon(&first_path).expect("first icon");
+        let second = provider.get_file_icon(&second_path).expect("second icon");
+        let _ = fs::remove_dir_all(&directory);
+
+        assert_eq!(Rc::ptr_eq(&first, &second), shared);
+    }
+}
