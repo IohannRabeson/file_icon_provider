@@ -48,12 +48,12 @@ Examples are available in the `examples` directory.
 
 ## Linux Support
 
-Linux support is limited, and the library must be called from the thread that initialized GTK.  
-The tests run every GTK call on one dedicated thread, so `cargo test` works. GTK needs a display: on a headless machine run `xvfb-run cargo test`.
+Icons are looked up in the icon theme set in `org.gnome.desktop.interface`, with `hicolor` as fallback.  
+SVG icons require the librsvg GdkPixbuf loader (`librsvg2-common` on Debian and Ubuntu).
 
 ## Installation
 
 On Linux you need to install theses packages:
 ```
-sudo apt install libegl-mesa0 libgtk-3-dev libatk1.0-dev
+sudo apt install libegl-mesa0 libglib2.0-dev libgdk-pixbuf-2.0-dev librsvg2-common
 ```

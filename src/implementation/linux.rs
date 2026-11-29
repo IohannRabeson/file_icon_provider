@@ -1,49 +1,28 @@
 use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    ffi::OsStr,
-    os::unix::fs::PermissionsExt,
-    path::Path,
-    sync::{Mutex, PoisonError},
+    cell::RefCell, collections::BTreeMap, ffi::OsStr, os::unix::fs::PermissionsExt, path::Path,
 };
 
 use crate::Icon;
 use log::error;
 
-fn ensure_gtk_initialized() -> bool {
-    static INIT_LOCK: Mutex<()> = Mutex::new(());
+fn icon_theme_name() -> Option<String> {
+    use gio::{Settings, SettingsBackend, SettingsSchemaSource, prelude::SettingsExt};
 
-    if gtk::is_initialized_main_thread() {
-        return true;
-    }
+    let schema = SettingsSchemaSource::default()?.lookup("org.gnome.desktop.interface", true)?;
 
-    let _guard = INIT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-
-    if gtk::is_initialized() {
-        error!(
-            "GTK was initialized on another thread: icons must be requested from the thread that initialized GTK"
-        );
-        return false;
-    }
-
-    if let Err(error) = gtk::init() {
-        error!("Failed to initialize GTK: {error}");
-        return false;
-    }
-
-    true
+    Some(
+        Settings::new_full(&schema, None::<&SettingsBackend>, None)
+            .string("icon-theme")
+            .into(),
+    )
 }
 
 pub(crate) fn get_file_icon(path: impl AsRef<Path>, size: u16) -> Option<Icon> {
+    use gdk_pixbuf::Pixbuf;
     use gio::{
         Cancellable, File, FileQueryInfoFlags,
         prelude::{Cast, FileExt},
     };
-    use gtk::{IconLookupFlags, IconTheme, prelude::IconThemeExt};
-
-    if !ensure_gtk_initialized() {
-        return None;
-    }
 
     let file = File::for_path(path);
     let file_info = match file.query_info("*", FileQueryInfoFlags::NONE, None::<&Cancellable>) {
@@ -62,18 +41,32 @@ pub(crate) fn get_file_icon(path: impl AsRef<Path>, size: u16) -> Option<Icon> {
         error!("Failed to cast icon into gio::ThemedIcon");
         return None;
     };
-    let Some(icon_theme) = IconTheme::default() else {
-        error!("Failed to create icon theme");
-        return None;
-    };
+    let theme = icon_theme_name().unwrap_or_else(|| String::from("hicolor"));
 
     for name in icon.names() {
-        if let Some(pixbuf) = icon_theme
-            .load_icon(&name, i32::from(size), IconLookupFlags::empty())
-            .ok()
-            .flatten()
-        && let Ok(width) = u32::try_from(pixbuf.width())
-        && let Ok(height) = u32::try_from(pixbuf.height())
+        let Some(icon_path) = freedesktop_icons::lookup(&name)
+            .with_size(size)
+            .with_theme(&theme)
+            .with_cache()
+            .find()
+        else {
+            continue;
+        };
+        let pixbuf = match Pixbuf::from_file_at_size(&icon_path, i32::from(size), i32::from(size)) {
+            Ok(pixbuf) => pixbuf,
+            Err(error) => {
+                error!("Failed to load icon {}: {error}", icon_path.display());
+                continue;
+            }
+        };
+        let pixbuf = if pixbuf.has_alpha() {
+            pixbuf
+        } else {
+            pixbuf.add_alpha(false, 0, 0, 0).ok()?
+        };
+
+        if let Ok(width) = u32::try_from(pixbuf.width())
+            && let Ok(height) = u32::try_from(pixbuf.height())
         {
             return Some(Icon {
                 width,
