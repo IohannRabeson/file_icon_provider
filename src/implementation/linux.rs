@@ -93,8 +93,10 @@ fn icon_base_directories() -> Vec<PathBuf> {
     directories
 }
 
+const IMAGE_EXTENSIONS: [&str; 3] = ["png", "svg", "xpm"];
+
 fn find_image(directory: &Path, name: &str) -> Option<PathBuf> {
-    ["png", "svg", "xpm"]
+    IMAGE_EXTENSIONS
         .into_iter()
         .map(|extension| directory.join(format!("{name}.{extension}")))
         .find(|path| path.is_file())
@@ -337,13 +339,20 @@ fn find_themed_icon(names: &[impl AsRef<str>], size: u16) -> Option<Icon> {
         .and_then(|path| load_icon(&path, size))
 }
 
+fn strip_image_extension(icon_name: &str) -> &str {
+    IMAGE_EXTENSIONS
+        .into_iter()
+        .find_map(|extension| icon_name.strip_suffix(extension)?.strip_suffix('.'))
+        .unwrap_or(icon_name)
+}
+
 fn find_desktop_file_icon(path: &Path, size: u16) -> Option<Icon> {
     let icon = read_key_file_string(path, "Desktop Entry", "Icon")?;
 
     if Path::new(&icon).is_absolute() {
         load_icon(Path::new(&icon), size)
     } else {
-        find_themed_icon(&[icon], size)
+        find_themed_icon(&[strip_image_extension(&icon)], size)
     }
 }
 
@@ -476,7 +485,7 @@ impl<T: Clone> Provider<T> {
 mod tests {
     use super::{
         Provider, Theme, ThemeCache, find_themed_icon_path, get_file_icon, read_kde_icon_theme,
-        read_key_file_string,
+        read_key_file_string, strip_image_extension,
     };
     use rstest::rstest;
     use std::{fs, os::unix::fs::PermissionsExt, path::Path, path::PathBuf, rc::Rc};
@@ -718,5 +727,17 @@ mod tests {
             },
             false,
         );
+    }
+
+    #[rstest]
+    #[case::png("myapp.png", "myapp")]
+    #[case::svg("myapp.svg", "myapp")]
+    #[case::xpm("myapp.xpm", "myapp")]
+    #[case::no_extension("myapp", "myapp")]
+    #[case::dotted_name("org.gnome.Nautilus", "org.gnome.Nautilus")]
+    #[case::dotted_name_with_extension("org.gnome.Nautilus.png", "org.gnome.Nautilus")]
+    #[case::extension_without_dot("myapppng", "myapppng")]
+    fn test_strip_image_extension(#[case] icon_name: &str, #[case] expected: &str) {
+        assert_eq!(strip_image_extension(icon_name), expected);
     }
 }
