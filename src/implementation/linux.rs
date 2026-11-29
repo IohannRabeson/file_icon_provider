@@ -243,7 +243,7 @@ impl Theme {
 
 fn find_themed_icon(names: &[impl AsRef<str>], size: u16) -> Option<Icon> {
     let base_directories = icon_base_directories();
-    let theme_name = icon_theme_name().unwrap_or_default();
+    let theme_name = icon_theme_name().unwrap_or_else(|| String::from("Adwaita"));
     let themes = Theme::load_with_parents(&theme_name, &base_directories);
 
     themes
