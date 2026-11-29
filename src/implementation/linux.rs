@@ -25,7 +25,11 @@ pub(crate) fn get_file_icon(path: impl AsRef<Path>, size: u16) -> Option<Icon> {
     };
 
     let file = File::for_path(path);
-    let file_info = match file.query_info("*", FileQueryInfoFlags::NONE, None::<&Cancellable>) {
+    let file_info = match file.query_info(
+        "standard::content-type",
+        FileQueryInfoFlags::NONE,
+        None::<&Cancellable>,
+    ) {
         Ok(file_info) => file_info,
         Err(error) => {
             error!("Can't get file info: {error}");
