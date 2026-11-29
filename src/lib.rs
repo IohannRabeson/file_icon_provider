@@ -185,7 +185,7 @@ mod implementation {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Error, Icon, Provider, get_file_icon};
+    use crate::{Error, Provider, get_file_icon};
     use std::assert_matches;
     use std::rc::Rc;
 
@@ -260,7 +260,7 @@ mod tests {
         on_gtk_thread(|| {
             let file_path = locate_cargo_manifest::locate_manifest().expect("locate Cargo.toml");
             let provider =
-                Provider::<Rc<Icon>>::new(32, |icon| Rc::new(icon)).expect("create provider");
+                Provider::new(32, Rc::new).expect("create provider");
 
             assert!(provider.get_file_icon(file_path).is_ok());
         });
@@ -271,12 +271,12 @@ mod tests {
         on_gtk_thread(|| {
             let file_path = locate_cargo_manifest::locate_manifest().expect("locate Cargo.toml");
             let provider =
-                Provider::<Rc<Icon>>::new(32, |icon| Rc::new(icon)).expect("create provider");
+                Provider::new(32, Rc::new).expect("create provider");
 
             let result = provider.get_file_icon(&file_path);
 
             if let Err(error) = &result {
-                println!("error: {}", error);
+                println!("error: {error}");
             }
 
             assert!(result.is_ok());
