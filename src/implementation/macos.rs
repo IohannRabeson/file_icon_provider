@@ -99,7 +99,8 @@ where
 fn create_bitmap_representation(icon_size: u16) -> Option<Retained<NSBitmapImageRep>> {
     let color_space_name = NSString::from_str("NSDeviceRGBColorSpace");
     let icon_size = isize::try_from(icon_size).ok()?;
-    let bitmap_representation = unsafe { NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+    let bitmap_representation = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
         NSBitmapImageRep::alloc(),
         std::ptr::null_mut(),
         icon_size,
@@ -111,7 +112,8 @@ fn create_bitmap_representation(icon_size: u16) -> Option<Retained<NSBitmapImage
         &color_space_name,
         icon_size * 4,
         32,
-    ) };
+    )
+    };
 
     if bitmap_representation.is_none() {
         error!("Failed to create NSBitmapImageRep");
@@ -123,7 +125,9 @@ fn create_bitmap_representation(icon_size: u16) -> Option<Retained<NSBitmapImage
 fn create_context(
     bitmap_representation: &Retained<NSBitmapImageRep>,
 ) -> Option<Retained<NSGraphicsContext>> {
-    if let Some(context) = NSGraphicsContext::graphicsContextWithBitmapImageRep(bitmap_representation) {
+    if let Some(context) =
+        NSGraphicsContext::graphicsContextWithBitmapImageRep(bitmap_representation)
+    {
         Some(context)
     } else {
         error!("Failed to create graphics context");
@@ -164,11 +168,7 @@ fn get_pixels(
 
         let bytes_per_plane = usize::try_from(bitmap_representation.bytesPerPlane()).ok()?;
 
-        std::slice::from_raw_parts(
-            bitmap_representation.bitmapData(),
-            bytes_per_plane,
-        )
-        .to_vec()
+        std::slice::from_raw_parts(bitmap_representation.bitmapData(), bytes_per_plane).to_vec()
     })
 }
 
